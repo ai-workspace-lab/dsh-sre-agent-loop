@@ -97,13 +97,13 @@ export function createDrillAlertPayload(nowIso = new Date().toISOString()) {
         status: 'firing' as const,
         labels: {
           alertname: 'SreDrillHighErrorRate',
-          service: 'checkout-api',
+          service: 'sre-drill-target',
           severity: 'P1',
           env: 'drill',
         },
         annotations: {
-          title: 'SRE 闭环演练：checkout-api 5xx 错误率飙升',
-          summary: '模拟 Alertmanager v4 演练告警，触发 4-Bot 分诊→RCA→修复→人审闭环。',
+          title: 'SRE 闭环演练：线上服务 5xx 错误率飙升',
+          summary: '模拟 Alertmanager v4 演练告警，触发 4-Bot 分诊→RCA→修复→人审闭环（后续由 Chaos Mesh 插件注入真实故障）。',
           description: 'Simulated Alertmanager v4 drill alert triggered from Virtual Ops Team panel.',
         },
         startsAt: nowIso,

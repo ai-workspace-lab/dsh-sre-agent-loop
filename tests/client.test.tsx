@@ -220,7 +220,7 @@ describe('dsh-sre-agent-loop client UI & Cordis plugin', () => {
     ])
     expect(JSON.parse(calls[3]!.body!)).toMatchObject({
       status: 'firing',
-      alerts: [{ status: 'firing', labels: { service: 'checkout-api' } }],
+      alerts: [{ status: 'firing', labels: { service: 'sre-drill-target' } }],
     })
   })
 
