@@ -1,0 +1,5 @@
+# Optional standalone SRE Agent Loop plugin for DeepSeek Harness (dsh).
+# Not bundled by default; installable and removable via dshmarket or dsh CLI.
+- insert:
+    - id: sre-agent-loop
+      name: '@ai-workspace-lab/dsh-sre-agent-loop'
