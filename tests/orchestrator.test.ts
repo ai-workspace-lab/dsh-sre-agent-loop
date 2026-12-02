@@ -68,7 +68,7 @@ describe('SreIncidentOrchestrator', () => {
     const rcaResult = await orchestrator.writeRcaReport({
       incidentId,
       timeRange: '2026-12-02T06:45Z..07:15Z',
-      toolsUsed: ['owl_get_errors', 'acp_readonly_run'],
+      toolsUsed: ['owl_exec_readonly', 'acp_readonly_run'],
       rootCause: 'Missing nil check on Stripe invoice.payment_failed payload',
       confidence: 0.92,
       evidenceSummary: ['payments-api panic at handler.go:142', 'HTTP 500 spike matches deploy #481'],

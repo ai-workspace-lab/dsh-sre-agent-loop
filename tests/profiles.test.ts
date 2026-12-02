@@ -17,16 +17,37 @@ describe('SRE AgentTeams profiles & least-privilege tool policies', () => {
     const opsReadonly = SRE_TOOL_POLICIES['sre-ops-readonly']!
     const fixer = SRE_TOOL_POLICIES['sre-acp-worktree']!
 
+    expect(oncall.allow).toContain('owl_exec_readonly')
+    expect(oncall.allow).toContain('obs_promql_query')
+    expect(oncall.allow).toContain('obs_alertmanager_alerts')
     expect(oncall.allow).toContain('acp_readonly_run')
     expect(oncall.allow).toContain('sre_alert_triage')
     expect(oncall.allow).not.toContain('sre_write_rca_report')
 
+    expect(opsReadonly.allow).toContain('owl_exec_readonly')
+    expect(opsReadonly.allow).toContain('owl_data_show')
+    expect(opsReadonly.allow).toContain('obs_promql_query')
+    expect(opsReadonly.allow).toContain('obs_trace_query')
     expect(opsReadonly.allow).toContain('acp_readonly_run')
     expect(opsReadonly.allow).toContain('sre_write_rca_report')
 
+    const fictionalToolNames = [
+      'owl_query_events',
+      'owl_get_errors',
+      'owl_query_traces',
+      'owl_service_topology',
+      'otel_query_metrics',
+      'otel_query_logs',
+      'otel_query_traces',
+      'prom_query_range',
+    ]
     for (const readonlyPolicy of [oncall, opsReadonly]) {
       const allowSet = new Set(readonlyPolicy.allow ?? [])
       const denySet = new Set(readonlyPolicy.deny ?? [])
+
+      for (const fictional of fictionalToolNames) {
+        expect(allowSet.has(fictional)).toBe(false)
+      }
 
       for (const writeTool of FORBIDDEN_READONLY_WRITE_TOOLS) {
         expect(allowSet.has(writeTool)).toBe(false)
