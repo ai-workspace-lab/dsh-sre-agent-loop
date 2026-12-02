@@ -130,4 +130,17 @@ describe('SRE AgentTeams profiles & least-privilege tool policies', () => {
       }),
     ).toThrow(/unknown task/i)
   })
+
+  it('includes generic anti-loop circuit-breaker and no-op convergence guards without env hardcoding', () => {
+    const serialized = JSON.stringify(SRE_CLOSED_LOOP_PROFILE)
+    expect(SRE_CLOSED_LOOP_PROFILE.protocol).toMatch(/fail-fast/i)
+    expect(SRE_CLOSED_LOOP_PROFILE.executionPrompt).toMatch(/insufficient_evidence/i)
+    const fixer = SRE_CLOSED_LOOP_PROFILE.members.find((m) => m.name === 'codeagent-fixer')!
+    const analyst = SRE_CLOSED_LOOP_PROFILE.members.find((m) => m.name === 'ops-analyst')!
+    expect(fixer.executionPrompt).toMatch(/No-Op|short-circuit/i)
+    expect(analyst.executionPrompt).toMatch(/needs_revision/i)
+
+    // Must remain 100% generic: no hardcoded environment domains, clusters, or user local paths
+    expect(serialized).not.toMatch(/svc\.plus|xworktech\.com|guance\.|prod-k3s|\/Users\//i)
+  })
 })
