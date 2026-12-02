@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SreIncidentOrchestrator } from './orchestrator.js'
 import { SRE_CLOSED_LOOP_PROFILE } from './profiles.js'
+import type { SreWorkflowController } from './workflow-guard.js'
 
 interface ToolOutputBlock {
   type: string
@@ -50,6 +51,7 @@ function toStringArray(value: unknown): string[] {
 export function applySreAgentLoopTools(
   ctx: Context,
   orchestrator: SreIncidentOrchestrator,
+  workflowController?: SreWorkflowController,
 ): () => void {
   const registry = (ctx as unknown as { get?: (k: string) => unknown }).get?.('tools') as
     | ToolRegistryLike
@@ -59,6 +61,102 @@ export function applySreAgentLoopTools(
   }
 
   const disposers: Array<() => void> = []
+
+  disposers.push(
+    registry.register({
+      name: 'sre_preflight_check',
+      description:
+        'Deterministically inspect live readiness of Owl, OTel/Prometheus/Loki/Alertmanager, and Subagent ACP connectors in one call, pre-opening circuit breakers for unconfigured endpoints.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {},
+      },
+      output: createJsonToolOutput(),
+      execute: async () => {
+        const owlSvc = orchestrator.getOptionalService<{
+          getStatus?: () => Promise<Record<string, unknown>>
+        }>('connectorOwl')
+        const otelSvc = orchestrator.getOptionalService<{
+          getStatus?: () => Promise<Record<string, unknown>>
+        }>('connectorOtelProm')
+        const acpSvc = orchestrator.getOptionalService<{
+          getStatus?: () => Promise<Record<string, unknown>>
+        }>('subagentAcp')
+
+        const [owlStatus, otelStatus, acpStatus, incidentsList] = await Promise.all([
+          owlSvc?.getStatus
+            ? owlSvc.getStatus().catch((e): Record<string, unknown> => ({ error: String(e) }))
+            : Promise.resolve<Record<string, unknown> | undefined>(undefined),
+          otelSvc?.getStatus
+            ? otelSvc.getStatus().catch((e): Record<string, unknown> => ({ error: String(e) }))
+            : Promise.resolve<Record<string, unknown> | undefined>(undefined),
+          acpSvc?.getStatus
+            ? acpSvc.getStatus().catch((e): Record<string, unknown> => ({ error: String(e) }))
+            : Promise.resolve<Record<string, unknown> | undefined>(undefined),
+          orchestrator.listIncidents(),
+        ])
+
+        const owlReady = Boolean(
+          owlStatus && owlStatus.owlCliDetected === true && owlStatus.credentialsReady === true,
+        )
+        if (owlStatus && !owlReady && workflowController) {
+          workflowController.tripCircuit(
+            'owl',
+            typeof owlStatus.error === 'string'
+              ? owlStatus.error
+              : 'Owl CLI or credentials not ready in preflight',
+          )
+        }
+
+        const endpoints = (otelStatus?.endpoints ?? {}) as Record<string, unknown>
+        const metricsReady = Boolean(endpoints.metricsHost)
+        const logsReady = Boolean(endpoints.logsHost)
+        const tracesReady = Boolean(endpoints.tracesHost)
+        const alertsReady = Boolean(endpoints.alertmanagerHost)
+
+        if (otelStatus && workflowController) {
+          if (!metricsReady) {
+            workflowController.tripCircuit('otel_metrics', 'metricsHost is not configured')
+          }
+          if (!logsReady) {
+            workflowController.tripCircuit('otel_logs', 'logsHost is not configured')
+          }
+          if (!tracesReady) {
+            workflowController.tripCircuit('otel_traces', 'tracesHost is not configured')
+          }
+          if (!alertsReady) {
+            workflowController.tripCircuit('otel_alerts', 'alertmanagerHost is not configured')
+          }
+        }
+
+        const guardSnapshot = workflowController?.getSnapshot()
+        return {
+          owl: {
+            bound: Boolean(owlSvc),
+            ready: owlReady,
+            endpointHost: owlStatus?.endpointHost ?? null,
+          },
+          otelProm: {
+            bound: Boolean(otelSvc),
+            metricsReady,
+            logsReady,
+            tracesReady,
+            alertsReady,
+            otlpHost: endpoints.otlpHost ?? null,
+          },
+          subagentAcp: {
+            bound: Boolean(acpSvc),
+            engines: acpStatus?.engines ?? [],
+          },
+          openCircuits: guardSnapshot ? guardSnapshot.openCircuits.map((c) => c.backend) : [],
+          activeIncidentCount: incidentsList.incidents.filter(
+            (i) => i.status !== 'resolved' && i.status !== 'failed',
+          ).length,
+        }
+      },
+    }),
+  )
 
   disposers.push(
     registry.register({
@@ -144,6 +242,11 @@ export function applySreAgentLoopTools(
           inferences: { type: 'array', items: { type: 'string' } },
           suspectedFiles: { type: 'array', items: { type: 'string' } },
           rollbackPlan: { type: 'string', description: 'Actionable rollback or mitigation plan.' },
+          evidenceStatus: {
+            type: 'string',
+            enum: ['actionable', 'insufficient_evidence', 'no_defect'],
+            description: 'Optional explicit classification; non-actionable RCAs short-circuit repair in code.',
+          },
           reportDir: { type: 'string', enum: ['sre-reports', 'owl-reports'] },
           fileName: { type: 'string', description: 'Optional Markdown filename override.' },
         },
@@ -160,6 +263,11 @@ export function applySreAgentLoopTools(
           inferences: toStringArray(input.inferences),
           suspectedFiles: toStringArray(input.suspectedFiles),
           rollbackPlan: String(input.rollbackPlan ?? ''),
+          ...(input.evidenceStatus === 'actionable' ||
+          input.evidenceStatus === 'insufficient_evidence' ||
+          input.evidenceStatus === 'no_defect'
+            ? { evidenceStatus: input.evidenceStatus }
+            : {}),
           ...(input.reportDir === 'owl-reports' || input.reportDir === 'sre-reports'
             ? { reportDir: input.reportDir }
             : {}),

@@ -19,6 +19,8 @@ export interface AlertEvent {
   readonly generatorUrl?: string
 }
 
+export type EvidenceStatus = 'actionable' | 'insufficient_evidence' | 'no_defect'
+
 export interface RcaReport {
   readonly incidentId: string
   readonly timeRange: string
@@ -30,6 +32,8 @@ export interface RcaReport {
   readonly suspectedFiles: readonly string[]
   readonly rollbackPlan: string
   readonly reportPath: string
+  readonly evidenceStatus: EvidenceStatus
+  readonly repairActionable: boolean
 }
 
 export interface RepairArtifact {
@@ -102,6 +106,19 @@ export interface IncidentCounts {
   readonly total: number
 }
 
+export interface WorkflowGuardSnapshot {
+  readonly openCircuits: readonly {
+    readonly backend: string
+    readonly reason: string
+    readonly openedAtMs: number
+    readonly expiresAtMs: number
+  }[]
+  readonly trackedAgents: number
+  readonly maxRepairAttempts: number
+  readonly maxTotalToolCallsPerAgent: number
+  readonly maxToolOutputChars: number
+}
+
 export interface SreLoopStatus {
   readonly plugin: string
   readonly service: 'sreAgentLoop'
@@ -110,6 +127,7 @@ export interface SreLoopStatus {
   readonly capabilities: OptionalCapabilities
   readonly incidentCounts: IncidentCounts
   readonly loadedProfiles: readonly string[]
+  readonly workflowGuard?: WorkflowGuardSnapshot
 }
 
 export interface SreToolPolicy {
@@ -163,6 +181,11 @@ export interface SreAgentLoopConfig {
   readonly dedupWindowMs?: number
   readonly vaultScope?: string
   readonly webhookSecrets?: Readonly<Partial<Record<AlertSource, string>>>
+  readonly minRepairConfidence?: number
+  readonly maxRepairAttempts?: number
+  readonly maxTotalToolCallsPerAgent?: number
+  readonly maxToolOutputChars?: number
+  readonly circuitCooldownMs?: number
 }
 
 export interface AlertIngestItemResult {

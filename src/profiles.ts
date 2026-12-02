@@ -74,6 +74,7 @@ export const FORBIDDEN_ADMIN_DEPLOY_TOOLS = [
 export const SRE_TOOL_POLICIES: Readonly<Record<string, SreToolPolicy>> = {
   'sre-alert-oncall': {
     allow: [
+      'sre_preflight_check',
       'owl_sync',
       'owl_show',
       'owl_exec_readonly',
@@ -93,6 +94,7 @@ export const SRE_TOOL_POLICIES: Readonly<Record<string, SreToolPolicy>> = {
   },
   'sre-ops-readonly': {
     allow: [
+      'sre_preflight_check',
       'owl_sync',
       'owl_show',
       'owl_exec_readonly',
@@ -147,14 +149,14 @@ export const SRE_CLOSED_LOOP_PROFILE: SreClosedLoopProfile = {
       role: 'Alert Triage & Storm Deduplication Specialist (read-only)',
       tool_policy: 'sre-alert-oncall',
       executionPrompt:
-        'Normalize incoming alerts via sre_alert_triage, inspect recent observability events/errors in read-only mode, verify deduplication state, classify severity (P0-P3), and hand off blast-radius context to ops-analyst. Fail-fast rule: retry any failing observability tool at most once; if 401/403/missing credentials/not configured occurs, record the exact blocker and complete triage cleanly without spinning.',
+        'Call sre_preflight_check first to inspect live backend readiness, normalize incoming alerts via sre_alert_triage, query available read-only observability sources, classify severity (P0-P3), and hand off blast-radius + preflight state to ops-analyst.',
     },
     {
       name: 'ops-analyst',
       role: 'Read-only Observability RCA & Review Specialist',
       tool_policy: 'sre-ops-readonly',
       executionPrompt:
-        'Correlate Owl events (owl_exec_readonly/owl_data_show), OTel/Prometheus metrics/logs/traces (obs_promql_query/obs_logql_query/obs_trace_query/obs_alertmanager_alerts), and read-only local inspection (acp_readonly_run) to isolate root cause with confidence score, cited facts vs inferences, suspected files, and rollback plan, then persist Markdown RCA via sre_write_rca_report. Fail-fast & convergence rule: never repeat identical failing telemetry queries more than once; if telemetry is blocked (401/403/not configured) or evidence is inconclusive, record insufficient_evidence / readiness gaps and fall back once to acp_readonly_run if a target repo was provided. During t4-review, accept a valid No-Op / Readiness-Gap t3-repair outcome with verdict=pass (do not bounce needs_revision in a loop) and gate at awaiting_human_review.',
+        'Correlate ready Owl/OTel/Prometheus telemetry and read-only local inspection (acp_readonly_run) to isolate root cause with confidence score, cited facts vs inferences, suspected files, evidenceStatus (actionable | insufficient_evidence | no_defect), and rollback plan via sre_write_rca_report. During t4-review, accept either a verified Draft PR or a valid No-Op short-circuit (verdict=pass, do not loop needs_revision) and gate at awaiting_human_review.',
     },
     {
       name: 'codeagent-fixer',
@@ -169,7 +171,7 @@ export const SRE_CLOSED_LOOP_PROFILE: SreClosedLoopProfile = {
       id: 't1-triage',
       subject: 'Normalize alert, deduplicate storm, and establish incident blast radius',
       description:
-        'Run sre_alert_triage and bounded read-only event/error queries (max 1 retry on error; record 401/not-configured blockers without looping) to confirm active incident scope, severity, and deduplication status.',
+        'Run sre_preflight_check and sre_alert_triage, then query ready read-only observability endpoints to confirm active incident scope, severity, and deduplication status.',
       assignee: 'alert-oncall',
       dependencies: [],
     },

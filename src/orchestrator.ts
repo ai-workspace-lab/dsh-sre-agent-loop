@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -9,13 +8,24 @@ import {
   normalizeAlertPayload,
   verifyWebhookSignature,
 } from './alerts.js'
+import {
+  ALLOWED_INCIDENT_TRANSITIONS,
+  canTransitionIncident,
+  computeIncidentCounts,
+  mapIncidentStatusToBoardColumn,
+  mapSeverityToBoardColumn,
+  mapSeverityToPriority,
+  renderRcaMarkdown,
+  resolveDshHomeDir,
+  sanitizeSegment,
+} from './incident-domain.js'
 import { SRE_CLOSED_LOOP_PROFILE } from './profiles.js'
 import type {
   AlertEvent,
   AlertIngestItemResult,
   AlertIngestResult,
-  AlertSeverity,
   AlertSource,
+  EvidenceStatus,
   IncidentCounts,
   IncidentRecord,
   IncidentStatus,
@@ -24,10 +34,21 @@ import type {
   RepairArtifact,
   SreAgentLoopConfig,
   SreLoopStatus,
+  WorkflowGuardSnapshot,
 } from './types.js'
+
+export {
+  ALLOWED_INCIDENT_TRANSITIONS,
+  canTransitionIncident,
+  mapIncidentStatusToBoardColumn,
+  mapSeverityToBoardColumn,
+  renderRcaMarkdown,
+  resolveDshHomeDir,
+}
 
 const DEFAULT_DEDUP_WINDOW_MS = 300_000
 const DEFAULT_VAULT_SCOPE = 'prod'
+const DEFAULT_MIN_REPAIR_CONFIDENCE = 0.6
 
 interface IncidentStoreFile {
   readonly version: 1
@@ -104,6 +125,7 @@ export interface WriteRcaReportInput {
   readonly inferences: readonly string[]
   readonly suspectedFiles: readonly string[]
   readonly rollbackPlan: string
+  readonly evidenceStatus?: EvidenceStatus
   readonly reportDir?: 'sre-reports' | 'owl-reports'
   readonly fileName?: string
 }
@@ -139,101 +161,6 @@ export class SreOrchestratorError extends Error {
   }
 }
 
-export function resolveDshHomeDir(
-  explicit?: string,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const candidate = explicit?.trim() || env.DSH_HOME?.trim() || env.XWORKMATE_DSH_HOME?.trim()
-  if (candidate) return candidate
-  return path.join(homedir(), '.dsh')
-}
-
-export function mapSeverityToBoardColumn(
-  severity: AlertSeverity,
-): 'backlog' | 'todo' {
-  return severity === 'P0' || severity === 'P1' ? 'todo' : 'backlog'
-}
-
-export function mapIncidentStatusToBoardColumn(
-  status: IncidentStatus,
-  severity: AlertSeverity,
-): 'backlog' | 'todo' | 'in_progress' | 'done' | 'failed' {
-  switch (status) {
-    case 'triaging':
-      return mapSeverityToBoardColumn(severity)
-    case 'investigating':
-    case 'repairing':
-    case 'awaiting_human_review':
-    case 'verifying':
-      return 'in_progress'
-    case 'resolved':
-      return 'done'
-    case 'failed':
-      return 'failed'
-  }
-}
-
-function mapSeverityToPriority(severity: AlertSeverity): 'low' | 'medium' | 'high' {
-  if (severity === 'P0' || severity === 'P1') return 'high'
-  if (severity === 'P2') return 'medium'
-  return 'low'
-}
-
-function computeIncidentCounts(incidents: readonly IncidentRecord[]): IncidentCounts {
-  let triaging = 0
-  let investigating = 0
-  let repairing = 0
-  let awaiting_human_review = 0
-  let verifying = 0
-  let resolved = 0
-  let failed = 0
-
-  for (const item of incidents) {
-    switch (item.status) {
-      case 'triaging':
-        triaging += 1
-        break
-      case 'investigating':
-        investigating += 1
-        break
-      case 'repairing':
-        repairing += 1
-        break
-      case 'awaiting_human_review':
-        awaiting_human_review += 1
-        break
-      case 'verifying':
-        verifying += 1
-        break
-      case 'resolved':
-        resolved += 1
-        break
-      case 'failed':
-        failed += 1
-        break
-    }
-  }
-
-  return {
-    triaging,
-    investigating,
-    repairing,
-    awaiting_human_review,
-    verifying,
-    resolved,
-    failed,
-    total: incidents.length,
-  }
-}
-
-function sanitizeSegment(raw: string, fallback: string): string {
-  const cleaned = raw
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-  return cleaned || fallback
-}
-
 function getCtxService<T>(ctx: Context, name: string): T | undefined {
   const getter = (ctx as unknown as { get?: (key: string) => unknown }).get
   if (typeof getter === 'function') {
@@ -256,52 +183,6 @@ function validateVaultBaseUrl(rawUrl: string): string {
   return parsed.toString().replace(/\/+$/, '')
 }
 
-export function renderRcaMarkdown(report: RcaReport, incident?: IncidentRecord): string {
-  const lines: string[] = [
-    `# RCA Report: ${report.incidentId}`,
-    '',
-    `- **Incident ID**: \`${report.incidentId}\``,
-    ...(incident
-      ? [
-          `- **Service**: \`${incident.service}\``,
-          `- **Severity**: \`${incident.severity}\``,
-          `- **Title**: ${incident.title}`,
-        ]
-      : []),
-    `- **Time Range**: ${report.timeRange}`,
-    `- **Confidence**: ${(Math.max(0, Math.min(1, report.confidence)) * 100).toFixed(0)}% (${report.confidence.toFixed(2)})`,
-    `- **Tools Used**: ${report.toolsUsed.length > 0 ? report.toolsUsed.map((t) => `\`${t}\``).join(', ') : '_none recorded_'}`,
-    '',
-    '## Root Cause',
-    '',
-    report.rootCause,
-    '',
-    '## Evidence Summary (Verified Facts)',
-    '',
-    ...(report.evidenceSummary.length > 0
-      ? report.evidenceSummary.map((item) => `- ${item}`)
-      : ['- _No direct evidence recorded._']),
-    '',
-    '## Inferences & Hypotheses',
-    '',
-    ...(report.inferences.length > 0
-      ? report.inferences.map((item) => `- ${item}`)
-      : ['- _None._']),
-    '',
-    '## Suspected Files',
-    '',
-    ...(report.suspectedFiles.length > 0
-      ? report.suspectedFiles.map((file) => `- \`${file}\``)
-      : ['- _None identified._']),
-    '',
-    '## Rollback Plan',
-    '',
-    report.rollbackPlan,
-    '',
-  ]
-  return lines.join('\n')
-}
-
 export class SreIncidentOrchestrator {
   readonly #ctx: Context
   readonly #dshHome: string
@@ -311,9 +192,12 @@ export class SreIncidentOrchestrator {
   readonly #vaultScope: string
   readonly #staticSecrets: Readonly<Partial<Record<AlertSource, string>>>
   readonly #deduplicator: AlertDeduplicator
+  readonly #minRepairConfidence: number
   readonly #nowFn: () => number
   readonly #fetchFn: typeof fetch
   readonly #injectedServices = new Set<string>()
+  #cachedIncidents: IncidentRecord[] = []
+  #workflowGuardSnapshotProvider?: () => WorkflowGuardSnapshot
   #writeChain: Promise<unknown> = Promise.resolve()
 
   constructor(
@@ -330,12 +214,28 @@ export class SreIncidentOrchestrator {
     this.#storePath = path.join(this.#dshHome, 'storages', 'sre-agent-loop-incidents.json')
     this.#vaultScope = sanitizeSegment(config.vaultScope ?? DEFAULT_VAULT_SCOPE, DEFAULT_VAULT_SCOPE)
     this.#staticSecrets = config.webhookSecrets ?? {}
+    this.#minRepairConfidence =
+      typeof config.minRepairConfidence === 'number' && Number.isFinite(config.minRepairConfidence)
+        ? Math.max(0, Math.min(1, config.minRepairConfidence))
+        : DEFAULT_MIN_REPAIR_CONFIDENCE
     this.#deduplicator = new AlertDeduplicator({
       windowMs: config.dedupWindowMs ?? DEFAULT_DEDUP_WINDOW_MS,
       nowFn: this.#nowFn,
     })
 
     this.bindOptionalServices()
+  }
+
+  setWorkflowGuardSnapshotProvider(provider: () => WorkflowGuardSnapshot): void {
+    this.#workflowGuardSnapshotProvider = provider
+  }
+
+  getCachedIncidentsSnapshot(): readonly IncidentRecord[] {
+    return this.#cachedIncidents
+  }
+
+  getOptionalService<T>(name: string): T | undefined {
+    return getCtxService<T>(this.#ctx, name)
   }
 
   private bindOptionalServices(): void {
@@ -411,12 +311,17 @@ export class SreIncidentOrchestrator {
       const raw = await readFile(this.#storePath, 'utf8')
       const parsed = JSON.parse(raw) as IncidentStoreFile
       if (parsed && Array.isArray(parsed.incidents)) {
+        this.#cachedIncidents = [...parsed.incidents]
         return parsed.incidents
       }
+      this.#cachedIncidents = []
       return []
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
-      if (code === 'ENOENT') return []
+      if (code === 'ENOENT') {
+        this.#cachedIncidents = []
+        return []
+      }
       throw new SreOrchestratorError(
         `Failed to read incident store: ${error instanceof Error ? error.message : String(error)}`,
         500,
@@ -434,6 +339,7 @@ export class SreIncidentOrchestrator {
     }
     await writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf8')
     await rename(tmpPath, this.#storePath)
+    this.#cachedIncidents = [...incidents]
   }
 
   private async syncBoardCardForIncident(
@@ -796,6 +702,13 @@ export class SreIncidentOrchestrator {
         throw new SreOrchestratorError(`Incident "${trimmed}" not found`, 404, 'incident_not_found')
       }
       const curr = incidents[idx]!
+      if (patch.status !== undefined && !canTransitionIncident(curr.status, patch.status)) {
+        throw new SreOrchestratorError(
+          `Illegal incident state transition from "${curr.status}" to "${patch.status}"`,
+          409,
+          'invalid_state_transition',
+        )
+      }
       const now = this.#nowFn()
       let next: IncidentRecord = {
         ...curr,
@@ -841,17 +754,35 @@ export class SreIncidentOrchestrator {
     }
 
     const relPath = `./${path.posix.join(targetDirName, finalName)}`
+    const clampedConfidence = Math.max(
+      0,
+      Math.min(1, Number.isFinite(input.confidence) ? input.confidence : 0),
+    )
+    const suspectedFiles = [...input.suspectedFiles]
+    const computedActionable =
+      suspectedFiles.length > 0 &&
+      clampedConfidence >= this.#minRepairConfidence &&
+      input.evidenceStatus !== 'insufficient_evidence' &&
+      input.evidenceStatus !== 'no_defect'
+    const evidenceStatus: EvidenceStatus = computedActionable
+      ? 'actionable'
+      : input.evidenceStatus === 'no_defect'
+        ? 'no_defect'
+        : 'insufficient_evidence'
+
     const report: RcaReport = {
       incidentId,
       timeRange: input.timeRange.trim() || 'last-1h',
       toolsUsed: [...input.toolsUsed],
       rootCause: input.rootCause.trim(),
-      confidence: Math.max(0, Math.min(1, Number.isFinite(input.confidence) ? input.confidence : 0)),
+      confidence: clampedConfidence,
       evidenceSummary: [...input.evidenceSummary],
       inferences: [...input.inferences],
-      suspectedFiles: [...input.suspectedFiles],
+      suspectedFiles,
       rollbackPlan: input.rollbackPlan.trim(),
       reportPath: relPath,
+      evidenceStatus,
+      repairActionable: computedActionable,
     }
 
     const existing = await this.getIncident(incidentId)
@@ -861,8 +792,10 @@ export class SreIncidentOrchestrator {
 
     let updatedIncident: IncidentRecord | undefined
     if (existing) {
-      const nextStatus: IncidentStatus =
-        existing.status === 'triaging' ? 'investigating' : existing.status
+      let nextStatus: IncidentStatus = existing.status
+      if (existing.status === 'triaging' || existing.status === 'investigating') {
+        nextStatus = computedActionable ? 'repairing' : 'awaiting_human_review'
+      }
       updatedIncident = await this.transitionIncident(incidentId, {
         status: nextStatus,
         rcaReport: report,
@@ -940,6 +873,7 @@ export class SreIncidentOrchestrator {
 
   async getStatus(): Promise<SreLoopStatus> {
     const { counts } = await this.listIncidents()
+    const workflowGuard = this.#workflowGuardSnapshotProvider?.()
     return {
       plugin: '@ai-workspace-lab/dsh-sre-agent-loop',
       service: 'sreAgentLoop',
@@ -948,6 +882,7 @@ export class SreIncidentOrchestrator {
       capabilities: this.discoverCapabilities(),
       incidentCounts: counts,
       loadedProfiles: [SRE_CLOSED_LOOP_PROFILE.id],
+      ...(workflowGuard ? { workflowGuard } : {}),
     }
   }
 }

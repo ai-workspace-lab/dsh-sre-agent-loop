@@ -9,6 +9,7 @@ import {
 } from './orchestrator.js'
 import { applySreAgentLoopRoutes } from './routes.js'
 import { applySreAgentLoopTools } from './tools.js'
+import { SreWorkflowController, applySreWorkflowHooks } from './workflow-guard.js'
 import type {
   AlertIngestResult,
   IncidentCounts,
@@ -27,6 +28,7 @@ export * from './profiles.js'
 export * from './orchestrator.js'
 export * from './routes.js'
 export * from './tools.js'
+export * from './workflow-guard.js'
 
 export const name = '@ai-workspace-lab/dsh-sre-agent-loop'
 export const inject: string[] = []
@@ -37,10 +39,16 @@ export const Config = z.object({
   reportsDir: z.union(['sre-reports', 'owl-reports']).default('sre-reports'),
   dedupWindowMs: z.number().default(300_000),
   vaultScope: z.string().default('prod'),
+  minRepairConfidence: z.number().default(0.6),
+  maxRepairAttempts: z.number().default(2),
+  maxTotalToolCallsPerAgent: z.number().default(14),
+  maxToolOutputChars: z.number().default(12_000),
+  circuitCooldownMs: z.number().default(180_000),
 })
 
 export class SreAgentLoopService extends Service {
   readonly #orchestrator: SreIncidentOrchestrator
+  readonly #workflowController: SreWorkflowController
 
   constructor(
     ctx: Context,
@@ -49,10 +57,32 @@ export class SreAgentLoopService extends Service {
   ) {
     super(ctx, 'sreAgentLoop')
     this.#orchestrator = new SreIncidentOrchestrator(ctx, config, deps)
+    this.#workflowController = new SreWorkflowController(this.#orchestrator, {
+      ...(deps.nowFn ? { nowFn: deps.nowFn } : {}),
+      ...(typeof config.maxRepairAttempts === 'number'
+        ? { maxRepairAttempts: config.maxRepairAttempts }
+        : {}),
+      ...(typeof config.maxTotalToolCallsPerAgent === 'number'
+        ? { maxTotalToolCallsPerAgent: config.maxTotalToolCallsPerAgent }
+        : {}),
+      ...(typeof config.maxToolOutputChars === 'number'
+        ? { maxToolOutputChars: config.maxToolOutputChars }
+        : {}),
+      ...(typeof config.circuitCooldownMs === 'number'
+        ? { circuitCooldownMs: config.circuitCooldownMs }
+        : {}),
+    })
+    this.#orchestrator.setWorkflowGuardSnapshotProvider(() =>
+      this.#workflowController.getSnapshot(),
+    )
   }
 
   get orchestrator(): SreIncidentOrchestrator {
     return this.#orchestrator
+  }
+
+  get workflowController(): SreWorkflowController {
+    return this.#workflowController
   }
 
   discoverCapabilities(): OptionalCapabilities {
@@ -124,8 +154,19 @@ export function apply(
     })
 
     injectFn.call(ctx, ['tools'], (toolsCtx: Context) => {
-      const dispose = applySreAgentLoopTools(toolsCtx, service.orchestrator)
-      toolsCtx.effect(() => dispose, 'dsh-sre-agent-loop: tools')
+      const disposeTools = applySreAgentLoopTools(
+        toolsCtx,
+        service.orchestrator,
+        service.workflowController,
+      )
+      const disposeHooks = applySreWorkflowHooks(toolsCtx, service.workflowController)
+      toolsCtx.effect(
+        () => () => {
+          disposeHooks()
+          disposeTools()
+        },
+        'dsh-sre-agent-loop: tools',
+      )
     })
   }
 }
