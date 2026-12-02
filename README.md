@@ -39,7 +39,7 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/webhooks/alertmanager \
 | --- | --- | --- |
 | `@ai-workspace-lab/dsh-subagent-acp` | 本机安装 `gemini` / `codex` CLI（无需 Vault） | 跳过自动化只读诊断与 `git worktree` 修复 |
 | `@ai-workspace-lab/dsh-connector-owl` | 本机 `owl` CLI + Vault `.../integrations/owl/default` | 跳过观测云 DQL / 事件 / Trace 查询 |
-| `@ai-workspace-lab/dsh-connector-otel-prom` | Vault `.../integrations/observability/default` | 跳过 PromQL / Loki LogQL / Alertmanager 查询 |
+| `@ai-workspace-lab/dsh-connector-otel-prom` | Vault `kv/observability/datakit/hk-commercial`（`-mount="kv" "observability/datakit/hk-commercial"`） | 跳过 PromQL / LogQL / Trace / Alert 查询 |
 | `@ai-workspace-lab/dsh-workbench-analytics` & `dsh-schedule` | 安装即用（无需额外凭据） | 自动降级为仅本地 incident ledger 记录 |
 
 ### 5. 可选插件参数
