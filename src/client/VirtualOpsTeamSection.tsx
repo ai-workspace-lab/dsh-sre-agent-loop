@@ -244,15 +244,6 @@ export function VirtualOpsTeamSection({
           <button
             type="button"
             className="sre-loop-btn"
-            data-sre-action="simulate-drill"
-            disabled={drilling}
-            onClick={() => void handleSimulateDrill()}
-          >
-            {drilling ? '演练投递中…' : '模拟告警演练'}
-          </button>
-          <button
-            type="button"
-            className="sre-loop-btn"
             data-sre-action="open-workbench"
             onClick={() => onOpenWorkbench?.()}
           >

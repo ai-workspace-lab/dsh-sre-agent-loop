@@ -103,7 +103,7 @@ describe('dsh-sre-agent-loop client UI & Cordis plugin', () => {
     expect(html).toContain('虚拟 AI 运维团队 · 观测驱动闭环')
     expect(html).toContain('sre-closed-loop')
     expect(html).toContain('启动 4-Bot SRE 闭环')
-    expect(html).toContain('模拟告警演练')
+    expect(html).not.toContain('模拟告警演练')
     expect(html).toContain('打开工作台看板')
     expect(html).toContain('刷新')
 
