@@ -30,50 +30,48 @@ export const AGENT_TEAMS_CAPTAIN_TOOLS = [
 ] as const
 
 /**
- * Write / repair / production mutation tools prohibited in read-only SRE roles.
+ * Real DSH global write / mutation / remote-exec tools prohibited in read-only SRE roles.
  */
 export const FORBIDDEN_READONLY_WRITE_TOOLS = [
   'acp_worktree_repair',
-  'fs_write',
-  'fs_edit',
-  'str_replace_editor',
-  'write_file',
-  'edit_file',
+  'write',
+  'edit',
   'bash',
-  'shell_exec',
-  'run_command',
-  'prod_deploy',
-  'prod_rollback',
-  'k8s_apply',
-  'helm_upgrade',
-  'terraform_apply',
-  'git_push',
-  'pr_merge',
+  'schedule_create',
+  'schedule_edit',
+  'remote_create_session',
+  'remote_send_message',
+  'remote_upload_file',
+  'subagent_claude_code',
 ] as const
 
 /**
- * Production deployment / destructive admin tools prohibited even in worktree fixer bots.
+ * Real DSH global direct-write / shell / remote-session tools prohibited in worktree fixer bots
+ * (isolated changes must go strictly through `acp_worktree_repair`).
  */
 export const FORBIDDEN_ADMIN_DEPLOY_TOOLS = [
-  'prod_deploy',
-  'prod_rollback',
-  'k8s_apply',
-  'helm_upgrade',
-  'terraform_apply',
-  'vault_write',
-  'secret_write',
-  'git_push_main',
-  'pr_merge',
-  'admin_exec',
+  'write',
+  'edit',
+  'bash',
+  'schedule_create',
+  'schedule_edit',
+  'remote_create_session',
+  'remote_send_message',
+  'remote_upload_file',
+  'subagent_claude_code',
 ] as const
 
 /**
  * Reusable per-member tool policies aligned with `@nanmicoder/dsh-agent-teams@0.1.31`
- * (`tool-policies.js`).
+ * (`tool-policies.js`) using only real DSH global tool names.
  */
 export const SRE_TOOL_POLICIES: Readonly<Record<string, SreToolPolicy>> = {
   'sre-alert-oncall': {
     allow: [
+      'read',
+      'glob',
+      'grep',
+      'skill',
       'sre_preflight_check',
       'owl_sync',
       'owl_show',
@@ -94,6 +92,10 @@ export const SRE_TOOL_POLICIES: Readonly<Record<string, SreToolPolicy>> = {
   },
   'sre-ops-readonly': {
     allow: [
+      'read',
+      'glob',
+      'grep',
+      'skill',
       'sre_preflight_check',
       'owl_sync',
       'owl_show',
@@ -114,12 +116,21 @@ export const SRE_TOOL_POLICIES: Readonly<Record<string, SreToolPolicy>> = {
   },
   'sre-acp-worktree': {
     allow: [
+      'read',
+      'glob',
+      'grep',
+      'skill',
+      'sre_preflight_check',
       'acp_worktree_repair',
       'acp_readonly_run',
       'sre_schedule_post_verify',
       ...AGENT_TEAMS_MEMBER_TOOLS,
     ],
-    deny: [...FORBIDDEN_ADMIN_DEPLOY_TOOLS],
+    deny: [
+      ...FORBIDDEN_ADMIN_DEPLOY_TOOLS,
+      'sre_alert_triage',
+      'sre_write_rca_report',
+    ],
   },
 }
 

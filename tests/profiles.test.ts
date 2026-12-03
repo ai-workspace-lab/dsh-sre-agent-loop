@@ -143,4 +143,88 @@ describe('SRE AgentTeams profiles & least-privilege tool policies', () => {
     // Must remain 100% generic: no hardcoded environment domains, clusters, or user local paths
     expect(serialized).not.toMatch(/svc\.plus|xworktech\.com|guance\.|prod-k3s|\/Users\//i)
   })
+
+  it('uses only real DSH global tool names in SRE_TOOL_POLICIES with disjoint allow/deny sets', () => {
+    const knownDshGlobalTools = new Set([
+      'acp_readonly_run',
+      'acp_worktree_repair',
+      'agent_teams_claim_task',
+      'agent_teams_update_task',
+      'agent_teams_send_message',
+      'agent_teams_status',
+      'bash',
+      'edit',
+      'glob',
+      'grep',
+      'obs_alertmanager_alerts',
+      'obs_logql_query',
+      'obs_promql_query',
+      'obs_trace_query',
+      'owl_data_show',
+      'owl_exec_readonly',
+      'owl_show',
+      'owl_sync',
+      'read',
+      'remote_create_session',
+      'remote_send_message',
+      'remote_upload_file',
+      'schedule_create',
+      'schedule_edit',
+      'skill',
+      'sre_alert_triage',
+      'sre_preflight_check',
+      'sre_schedule_post_verify',
+      'sre_write_rca_report',
+      'subagent_claude_code',
+      'write',
+    ])
+
+    const unregisteredFictionalTools = [
+      'fs_write',
+      'fs_edit',
+      'str_replace_editor',
+      'write_file',
+      'edit_file',
+      'shell_exec',
+      'run_command',
+      'prod_deploy',
+      'prod_rollback',
+      'k8s_apply',
+      'helm_upgrade',
+      'terraform_apply',
+      'git_push',
+      'git_push_main',
+      'pr_merge',
+      'vault_write',
+      'secret_write',
+      'admin_exec',
+    ]
+
+    for (const [policyId, policy] of Object.entries(SRE_TOOL_POLICIES)) {
+      const allow = policy.allow ?? []
+      const deny = policy.deny ?? []
+      const allowSet = new Set(allow)
+      const denySet = new Set(deny)
+
+      for (const fictional of unregisteredFictionalTools) {
+        expect(allowSet.has(fictional), `${policyId} allow had ${fictional}`).toBe(false)
+        expect(denySet.has(fictional), `${policyId} deny had ${fictional}`).toBe(false)
+      }
+
+      for (const tool of [...allow, ...deny]) {
+        expect(knownDshGlobalTools.has(tool), `${policyId} references unknown tool ${tool}`).toBe(true)
+      }
+
+      for (const tool of allow) {
+        expect(denySet.has(tool), `${policyId} overlaps allow/deny on ${tool}`).toBe(false)
+      }
+
+      for (const readonlyUtility of ['read', 'glob', 'grep', 'skill']) {
+        expect(allowSet.has(readonlyUtility), `${policyId} should allow ${readonlyUtility}`).toBe(true)
+      }
+      for (const dangerousTool of ['write', 'edit', 'bash', 'subagent_claude_code']) {
+        expect(denySet.has(dangerousTool), `${policyId} should deny ${dangerousTool}`).toBe(true)
+      }
+    }
+  })
 })
