@@ -201,6 +201,7 @@ export class SreWorkflowController {
   readonly #circuits = new Map<SreBackendId, CircuitEntry>()
   readonly #agentHistory = new Map<string, AgentCallHistory>()
   readonly #incidentRepairAttempts = new Map<string, number>()
+  readonly #failedAcpEngines = new Map<string, Set<string>>()
 
   constructor(orchestrator: SreIncidentOrchestrator, options: WorkflowGuardOptions = {}) {
     this.#orchestrator = orchestrator
@@ -306,6 +307,27 @@ export class SreWorkflowController {
       }
 
       const incidentKey = targetIncident?.id ?? `agent:${agentKey}`
+      const requestedEngine =
+        exec.arguments &&
+        typeof exec.arguments === 'object' &&
+        typeof (exec.arguments as Record<string, unknown>).engine === 'string'
+          ? ((exec.arguments as Record<string, unknown>).engine as string).trim()
+          : ''
+      if (
+        requestedEngine &&
+        requestedEngine !== 'auto' &&
+        this.#failedAcpEngines.get(incidentKey)?.has(requestedEngine)
+      ) {
+        return {
+          reason: `SRE_ACP_ENGINE_FAILED: ACP engine "${requestedEngine}" already failed at startup with zero changes for "${incidentKey}". Switch to another ready standard-ACP engine (see sre_preflight_check.subagentAcp.recommendedEngine) or use engine="auto".`,
+          info: {
+            code: 'SRE_ACP_ENGINE_FAILED',
+            engine: requestedEngine,
+            incidentId: targetIncident?.id,
+          },
+        }
+      }
+
       const usedRepairAttempts = this.#incidentRepairAttempts.get(incidentKey) ?? 0
       const agentRepairAttempts = history.perToolCounts.get('acp_worktree_repair') ?? 0
       if (
@@ -388,10 +410,52 @@ export class SreWorkflowController {
     const rawText = extractResultText(result)
     const softCheck = detectSoftFailureInBody(rawText)
     const terminalMatch = TERMINAL_AUTH_OR_CONFIG_ERROR_RE.exec(rawText)
-    const isFailed = Boolean(result.isError) || softCheck.failed || Boolean(terminalMatch)
+
+    let zeroChangeAcpStartupFailure = false
+    let failedAcpEngineName: string | undefined
+    let acpRunErrored = false
+
+    if (exec.name === 'acp_worktree_repair') {
+      const argEngine =
+        exec.arguments &&
+        typeof exec.arguments === 'object' &&
+        typeof (exec.arguments as Record<string, unknown>).engine === 'string'
+          ? ((exec.arguments as Record<string, unknown>).engine as string).trim()
+          : ''
+      if (result.isError) {
+        acpRunErrored = true
+        zeroChangeAcpStartupFailure = true
+        failedAcpEngineName = argEngine || undefined
+      } else {
+        try {
+          const parsed = JSON.parse(rawText.trim()) as {
+            run?: { engine?: unknown; stopReason?: unknown }
+            changedFiles?: unknown
+          }
+          const runStop = parsed?.run?.stopReason
+          const changedLen = Array.isArray(parsed?.changedFiles) ? parsed.changedFiles.length : 0
+          const runEngine =
+            typeof parsed?.run?.engine === 'string' ? parsed.run.engine.trim() : argEngine
+          if (runStop === 'error' || runStop === 'timeout') {
+            acpRunErrored = true
+            if (changedLen === 0) {
+              zeroChangeAcpStartupFailure = true
+              failedAcpEngineName = runEngine || undefined
+            }
+          }
+        } catch {
+          // Ignore non-JSON repair body
+        }
+      }
+    }
+
+    const isFailed =
+      Boolean(result.isError) || softCheck.failed || Boolean(terminalMatch) || acpRunErrored
 
     history.totalCalls += 1
-    history.perToolCounts.set(exec.name, (history.perToolCounts.get(exec.name) ?? 0) + 1)
+    if (!zeroChangeAcpStartupFailure) {
+      history.perToolCounts.set(exec.name, (history.perToolCounts.get(exec.name) ?? 0) + 1)
+    }
 
     const prevSig = history.signatureCounts.get(sig) ?? { total: 0, failed: 0 }
     history.signatureCounts.set(sig, {
@@ -402,10 +466,21 @@ export class SreWorkflowController {
     if (exec.name === 'acp_worktree_repair') {
       const targetIncident = this.resolveTargetIncidentForRepair(exec.arguments)
       const incidentKey = targetIncident?.id ?? `agent:${agentKey}`
-      this.#incidentRepairAttempts.set(
-        incidentKey,
-        (this.#incidentRepairAttempts.get(incidentKey) ?? 0) + 1,
-      )
+      if (zeroChangeAcpStartupFailure) {
+        if (failedAcpEngineName && failedAcpEngineName !== 'auto') {
+          let failedSet = this.#failedAcpEngines.get(incidentKey)
+          if (!failedSet) {
+            failedSet = new Set()
+            this.#failedAcpEngines.set(incidentKey, failedSet)
+          }
+          failedSet.add(failedAcpEngineName)
+        }
+      } else {
+        this.#incidentRepairAttempts.set(
+          incidentKey,
+          (this.#incidentRepairAttempts.get(incidentKey) ?? 0) + 1,
+        )
+      }
     }
 
     if (isFailed) {

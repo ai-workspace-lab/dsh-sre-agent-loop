@@ -340,6 +340,25 @@ describe('SreWorkflowController & deterministic workflow state machine', () => {
             },
           }
         }
+        if (key === 'subagentAcp') {
+          return {
+            async getStatus() {
+              return {
+                engines: ['gemini-acp', 'codex-acp', 'grok-build-acp', 'custom'],
+                recommendedEngine: 'codex-acp',
+                clis: [
+                  {
+                    engine: 'codex-acp',
+                    available: true,
+                    transport: 'acp-stdio',
+                    acpReady: true,
+                    authMethods: ['chatgpt'],
+                  },
+                ],
+              }
+            },
+          }
+        }
         return undefined
       },
       on() {
@@ -356,10 +375,13 @@ describe('SreWorkflowController & deterministic workflow state machine', () => {
     expect(preflight).toBeDefined()
     const status = (await preflight!.execute({})) as {
       otelProm: { metricsReady: boolean; logsReady: boolean }
+      subagentAcp: { recommendedEngine: string | null; clis: Array<{ engine: string; acpReady: boolean }> }
       openCircuits: string[]
     }
     expect(status.otelProm.metricsReady).toBe(false)
     expect(status.otelProm.logsReady).toBe(true)
+    expect(status.subagentAcp.recommendedEngine).toBe('codex-acp')
+    expect(status.subagentAcp.clis[0]?.acpReady).toBe(true)
     expect(status.openCircuits).toContain('otel_metrics')
     expect(status.openCircuits).toContain('otel_alerts')
 
@@ -379,5 +401,92 @@ describe('SreWorkflowController & deterministic workflow state machine', () => {
       agent: { id: 'any-agent' },
     })
     expect(logsAllowed).toBeUndefined()
+  })
+
+  it('blocks a failed zero-change ACP engine without consuming maxRepairAttempts for another ready engine', async () => {
+    const orchestrator = new SreIncidentOrchestrator(new Context(), {
+      dshHome,
+      workspaceRoot,
+    })
+    const controller = new SreWorkflowController(orchestrator, {
+      maxRepairAttempts: 2,
+    })
+
+    const ingested = await orchestrator.ingestAlerts({
+      source: 'manual',
+      service: 'ingress-prod',
+      severity: 'P1',
+      title: 'Upstream timeout',
+      summary: '504 timeout',
+      fingerprint: 'fp-switch-engine',
+    })
+    const incidentId = ingested.items[0]!.incident.id
+
+    await orchestrator.writeRcaReport({
+      incidentId,
+      timeRange: 'last-15m',
+      toolsUsed: ['acp_readonly_run'],
+      rootCause: 'Confirmed timeout mismatch in ingress config',
+      confidence: 0.9,
+      evidenceSummary: ['504 timeout'],
+      inferences: ['Needs 30s timeout'],
+      suspectedFiles: ['ingress.yaml'],
+      rollbackPlan: 'Revert ingress.yaml',
+    })
+
+    // First attempt with gemini-acp fails at startup with zero changedFiles
+    const geminiAttempt = {
+      name: 'acp_worktree_repair',
+      arguments: { incidentId, engine: 'gemini-acp', prompt: 'fix ingress.yaml' },
+      agent: { id: 'fixer-switch' },
+    }
+    expect(controller.checkPreExecute(geminiAttempt)).toBeUndefined()
+    controller.observePostExecute(geminiAttempt, {
+      isError: false,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            run: { engine: 'gemini-acp', stopReason: 'error', error: 'OAuth required' },
+            changedFiles: [],
+          }),
+        },
+      ],
+    })
+
+    // Retrying the same broken engine is immediately blocked
+    const geminiRetry = controller.checkPreExecute({
+      name: 'acp_worktree_repair',
+      arguments: { incidentId, engine: 'gemini-acp', prompt: 'retry gemini' },
+      agent: { id: 'fixer-switch' },
+    })
+    expect(geminiRetry?.reason).toMatch(/SRE_ACP_ENGINE_FAILED/)
+
+    // Switching to ready codex-acp and grok-build-acp still has full 2-attempt budget!
+    const codexAttempt = {
+      name: 'acp_worktree_repair',
+      arguments: { incidentId, engine: 'codex-acp', prompt: 'fix ingress.yaml' },
+      agent: { id: 'fixer-switch' },
+    }
+    expect(controller.checkPreExecute(codexAttempt)).toBeUndefined()
+    controller.observePostExecute(codexAttempt, {
+      isError: false,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            run: { engine: 'codex-acp', stopReason: 'completed' },
+            changedFiles: ['ingress.yaml'],
+          }),
+        },
+      ],
+    })
+
+    const grokAttempt = {
+      name: 'acp_worktree_repair',
+      arguments: { incidentId, engine: 'grok-build-acp', prompt: 'refine ingress.yaml' },
+      agent: { id: 'fixer-switch' },
+    }
+    expect(controller.checkPreExecute(grokAttempt)).toBeUndefined()
   })
 })

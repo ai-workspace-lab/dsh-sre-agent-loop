@@ -148,6 +148,20 @@ export function applySreAgentLoopTools(
           subagentAcp: {
             bound: Boolean(acpSvc),
             engines: acpStatus?.engines ?? [],
+            recommendedEngine:
+              typeof acpStatus?.recommendedEngine === 'string'
+                ? acpStatus.recommendedEngine
+                : null,
+            clis: Array.isArray(acpStatus?.clis)
+              ? acpStatus.clis.map((c: Record<string, unknown>) => ({
+                  engine: c.engine ?? null,
+                  available: Boolean(c.available),
+                  transport: c.transport ?? null,
+                  acpReady: typeof c.acpReady === 'boolean' ? c.acpReady : null,
+                  authMethods: Array.isArray(c.authMethods) ? c.authMethods : [],
+                  ...(typeof c.acpReason === 'string' ? { acpReason: c.acpReason } : {}),
+                }))
+              : [],
           },
           openCircuits: guardSnapshot ? guardSnapshot.openCircuits.map((c) => c.backend) : [],
           activeIncidentCount: incidentsList.incidents.filter(
