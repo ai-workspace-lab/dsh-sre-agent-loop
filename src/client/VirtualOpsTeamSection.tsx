@@ -169,7 +169,24 @@ export function VirtualOpsTeamSection({
       return
     }
     void refresh()
-  }, [initialIncidents, initialProfile, initialStatus, refresh])
+    const timer = setInterval(() => {
+      void Promise.all([
+        resolvedTransport.getStatus(),
+        resolvedTransport.listIncidents(),
+      ])
+        .then(([nextStatus, nextIncidentsRes]) => {
+          setStatus(nextStatus)
+          setIncidents(nextIncidentsRes.incidents)
+          setCounts(nextIncidentsRes.counts ?? nextStatus.incidentCounts)
+        })
+        .catch(() => {
+          // Ignore transient polling errors during background sync.
+        })
+    }, 5_000)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [initialIncidents, initialProfile, initialStatus, refresh, resolvedTransport])
 
   const handleSimulateDrill = useCallback(async () => {
     setDrilling(true)
