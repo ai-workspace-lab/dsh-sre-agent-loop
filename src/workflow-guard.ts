@@ -424,8 +424,10 @@ export class SreWorkflowController {
           : ''
       if (result.isError) {
         acpRunErrored = true
-        zeroChangeAcpStartupFailure = true
-        failedAcpEngineName = argEngine || undefined
+        if (argEngine && argEngine !== 'auto') {
+          zeroChangeAcpStartupFailure = true
+          failedAcpEngineName = argEngine
+        }
       } else {
         try {
           const parsed = JSON.parse(rawText.trim()) as {
@@ -438,9 +440,9 @@ export class SreWorkflowController {
             typeof parsed?.run?.engine === 'string' ? parsed.run.engine.trim() : argEngine
           if (runStop === 'error' || runStop === 'timeout') {
             acpRunErrored = true
-            if (changedLen === 0) {
+            if (changedLen === 0 && runEngine && runEngine !== 'auto') {
               zeroChangeAcpStartupFailure = true
-              failedAcpEngineName = runEngine || undefined
+              failedAcpEngineName = runEngine
             }
           }
         } catch {
