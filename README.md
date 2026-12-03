@@ -2,6 +2,11 @@
 
 Optional standalone SRE Closed-Loop Incident Orchestrator plugin for **DeepSeek Harness (`dsh`)** and **XWorkmate**.
 
+
+## Screenshots
+
+![4-Bot SRE Closed-Loop DAG and Incident Queue in XWorkmate](assets/screenshot-1.jpg)
+
 ## TL;DR 快速配置
 
 ### 1. 零配置本地演练（无需 Vault 即可使用）
