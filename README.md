@@ -7,6 +7,12 @@ Optional standalone SRE Closed-Loop Incident Orchestrator plugin for **DeepSeek 
 
 ![4-Bot SRE Closed-Loop DAG and Incident Queue in XWorkmate](assets/screenshot-1.jpg)
 
+## Quick Prompt（C+V 直接执行）
+
+```text
+/agent-teams --profile sre-closed-loop 针对最近 1 小时高错误率与 P99 慢接口启动 4-Bot 闭环：t1 归并取证 → t2 只读写脱敏 RCA → t3 隔离 worktree 最小修复提 Draft PR → t4 等待人工审批，严禁直推 main 或改生产。
+```
+
 ## TL;DR 快速配置
 
 ### 1. 零配置本地演练（无需 Vault 即可使用）
